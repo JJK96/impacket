@@ -35,6 +35,7 @@ from impacket.krb5.asn1 import AS_REP, seq_set, TGS_REP, EncTGSRepPart, EncASRep
     EncKrbCredPart, KrbCredInfo, seq_set_iter
 from impacket.krb5.types import KerberosTime
 from impacket import LOG
+from pathlib import Path
 
 try:
     FileNotFoundError
@@ -615,34 +616,72 @@ class CCache:
         :return: domain, username, TGT, TGS
         """
 
-        ccache = cls.loadFile(os.getenv('KRB5CCNAME'))
-        if ccache is None:
-            return domain, username, None, None
-
+        ccname = os.getenv('KRB5CCNAME')
         LOG.debug('Using Kerberos Cache: %s' % os.getenv('KRB5CCNAME'))
 
-        if domain == '':
-            domain = ccache.principal.realm['data'].decode('utf-8')
-            LOG.debug('Domain retrieved from CCache: %s' % domain)
+        def find_creds_in_collection(ccaches, principal):
+            for ccache in ccaches:
+                creds = ccache.getCredential(principal)
+                if creds:
+                    return ccache, creds
+            return None, None
 
-        creds = None
-        if target != '':
+        def get_primary(collection):
+            with open(collection / 'primary') as f:
+                primary_filename = f.read().strip()
+            return cls.loadFile(collection / primary_filename)
+
+        if ccname.startswith("DIR:"):
+            # CCache Collection
+            collection = Path(ccname[4:])
+            pimary = get_primary(collection)
+            if domain == '':
+                domain = primary.principal.realm['data'].decode('utf-8')
+                LOG.debug('Domain retrieved from CCache: %s' % domain)
+            ccaches = [cls.loadFile(cname) for cname in collection.glob('tkt_*')]
             principal = '%s@%s' % (target.upper(), domain.upper())
-            creds = ccache.getCredential(principal)
+            ccache, creds = find_creds_in_collection(ccaches, principal)
 
-        TGT = None
-        TGS = None
-        if creds is None:
-            principal = 'krbtgt/%s@%s' % (domain.upper(), domain.upper())
-            creds = ccache.getCredential(principal)
-            if creds is not None:
-                LOG.debug('Using TGT from cache')
-                TGT = creds.toTGT()
+            TGT = None
+            TGS = None
+            if creds is None:
+                principal = 'krbtgt/%s@%s' % (domain.upper(), domain.upper())
+                ccache, creds = find_creds_in_collection(ccaches, principal)
+                if creds is not None:
+                    LOG.debug('Using TGT from cache')
+                    TGT = creds.toTGT()
+                else:
+                    LOG.debug('No valid credentials found in cache')
             else:
-                LOG.debug('No valid credentials found in cache')
+                LOG.debug('Using TGS from cache')
+                TGS = creds.toTGS(principal)
         else:
-            LOG.debug('Using TGS from cache')
-            TGS = creds.toTGS(principal)
+            ccache = cls.loadFile(cname)
+            if ccache is None:
+                return domain, username, None, None
+
+            if domain == '':
+                domain = ccache.principal.realm['data'].decode('utf-8')
+                LOG.debug('Domain retrieved from CCache: %s' % domain)
+
+            creds = None
+            if target != '':
+                principal = '%s@%s' % (target.upper(), domain.upper())
+                creds = ccache.getCredential(principal)
+
+            TGT = None
+            TGS = None
+            if creds is None:
+                principal = 'krbtgt/%s@%s' % (domain.upper(), domain.upper())
+                creds = ccache.getCredential(principal)
+                if creds is not None:
+                    LOG.debug('Using TGT from cache')
+                    TGT = creds.toTGT()
+                else:
+                    LOG.debug('No valid credentials found in cache')
+            else:
+                LOG.debug('Using TGS from cache')
+                TGS = creds.toTGS(principal)
 
         if username == '' and creds is not None:
             username = creds['client'].prettyPrint().split(b'@')[0].decode('utf-8')
